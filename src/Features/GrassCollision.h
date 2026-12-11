@@ -62,7 +62,8 @@ public:
 		uint BoundingBoxCount;
 
 		float CameraHeightDelta;
-		float3 pad0;
+		float PressTime;  // seconds to ease into a contact, 0 snaps
+		float2 pad0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 

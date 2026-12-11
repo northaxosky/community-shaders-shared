@@ -12,6 +12,7 @@ cbuffer PerFrameCB : register(b0)
 	uint BoundingBoxCount;
 
 	float CameraHeightDelta;
+	float PressTime;  // seconds to ease into a contact, 0 snaps
 }
 
 struct BoundingBoxPacked
@@ -67,6 +68,8 @@ groupshared BoundingBoxPacked SharedBoundingBoxes[64];
 		collision = previousCollision + fadeRate;
 	}
 
+	float contactHeight = collision.y;
+
 	for (uint i = 0; i < BoundingBoxCount; i++) {
 		BoundingBoxPacked boundingBox = SharedBoundingBoxes[i];
 		if (all(cellCentreMS >= boundingBox.MinExtent && cellCentreMS <= boundingBox.MaxExtent)) {
@@ -80,15 +83,19 @@ groupshared BoundingBoxPacked SharedBoundingBoxes[64];
 						float heightFromCenter = sqrt(radius * radius - dist * dist);
 						float height = collisionInstance.z - heightFromCenter;
 
-						collision.x = min(collision.x, height);
-
-						if (height < collision.y) {
-							collision.y = height;
-						}
+						contactHeight = min(contactHeight, height);
 					}
 				}
 			}
 		}
+	}
+
+	collision.x = min(collision.x, contactHeight);
+	if (contactHeight < collision.y) {
+		// Cap the start so a long recovery does not delay the press.
+		const float PRESS_START = 400.0;
+		float remaining = PressTime > 0.0 ? exp(-TimeDelta / PressTime) : 0.0;
+		collision.y = contactHeight + min(collision.y - contactHeight, PRESS_START) * remaining;
 	}
 
 	collision = (collision - ZRANGE.x) / (ZRANGE.y - ZRANGE.x);

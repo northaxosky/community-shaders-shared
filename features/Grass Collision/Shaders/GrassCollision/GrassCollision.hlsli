@@ -109,11 +109,11 @@ namespace GrassCollision
 		}
 	}
 
-	float3 ComputeNormalFromHeights(float h0, float hX, float hY, float delta)
+	float3 ComputeNormalFromHeights(float h0, float hX, float hY, float delta, float upScale)
 	{
 		float3 tangentX = float3(2.0 * delta, delta, hX - h0);
 		float3 tangentY = float3(delta, 2.0 * delta, hY - h0);
-		float3 crossProd = cross(tangentX, tangentY) * float3(1.0, 1.0, 0.1 / 3.0);
+		float3 crossProd = cross(tangentX, tangentY) * float3(1.0, 1.0, upScale);
 
 		float lenSq = dot(crossProd, crossProd);
 		return lenSq > 1e-12 ? -crossProd * rsqrt(lenSq) : float3(0, 0, -1);
@@ -144,12 +144,16 @@ namespace GrassCollision
 
 		float3 currentAmounts = float3(collisionCenterAmount, collisionXAmount, collisionYAmount);
 		float avgCurrentAmount = dot(currentAmounts, float3(1.0, 1.0, 1.0)) / 3.0;
-		collision = ComputeNormalFromHeights(collisionCenter, collisionX, collisionY, delta) * avgCurrentAmount;
+		// Pressed depth has no cliff at the contact edge to snap the direction.
+		float3 heights = smoothRecovery ? -currentAmounts : float3(collisionCenter, collisionX, collisionY);
+		float upScale = smoothRecovery ? 1.0 : 0.1 / 3.0;
+		collision = ComputeNormalFromHeights(heights.x, heights.y, heights.z, delta, upScale) * avgCurrentAmount;
 
 #if !defined(GRASS_COLLISION_CURRENT_ONLY)
 		float3 previousAmounts = float3(previousCollisionCenterAmount, previousCollisionXAmount, previousCollisionYAmount);
 		float avgPreviousAmount = dot(previousAmounts, float3(1.0, 1.0, 1.0)) / 3.0;
-		previousCollision = ComputeNormalFromHeights(previousCollisionCenter, previousCollisionX, previousCollisionY, delta) * avgPreviousAmount;
+		float3 previousHeights = smoothRecovery ? -previousAmounts : float3(previousCollisionCenter, previousCollisionX, previousCollisionY);
+		previousCollision = ComputeNormalFromHeights(previousHeights.x, previousHeights.y, previousHeights.z, delta, upScale) * avgPreviousAmount;
 #else
 		previousCollision = 0.0;
 #endif
