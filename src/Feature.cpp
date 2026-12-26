@@ -3,12 +3,14 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/GrassCollision.h"
@@ -16,7 +18,6 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -27,7 +28,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
@@ -47,6 +48,7 @@
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
+#include "Features/WindFeature.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Utils/Format.h"
@@ -279,16 +281,18 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effects11,
-		&globals::features::rainRefraction,
+		&globals::features::realRain,
 		&globals::features::unifiedWater,
-		&globals::features::horizonFix,
+		&globals::features::extendedHorizon,
 		&globals::features::treeWind,
+		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
 		&globals::features::physicalSky,
 		&globals::features::skin,
 		&globals::features::postProcessing,
-		&globals::features::proceduralAurora
+		&globals::features::proceduralAurora,
+		&globals::features::atmosphericOptics
 	};
 
 	return features;
@@ -306,22 +310,6 @@ namespace
 				filtered.push_back(feature);
 		return filtered;
 	}
-}
-
-void Feature::ApplyPreShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PreShadowMaps();
-}
-
-void Feature::ApplyPostShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PostShadowMaps();
 }
 
 void Feature::ApplyDrawHooks()
@@ -353,6 +341,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 
 	const auto it = featuresByShortName.find(shortName);
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
+}
+
+Feature* Feature::FindAnyFeatureByShortName(const std::string& shortName)
+{
+	for (auto* feature : GetFeatureList()) {
+		if (feature && feature->GetShortName() == shortName)
+			return feature;
+	}
+	return nullptr;
 }
 
 std::vector<std::string> Feature::GetLoadedFeatureNames()
@@ -427,6 +424,20 @@ std::string Feature::GetFeatureRequiredVersion(const std::string& shortName)
 	}
 
 	return "unknown";
+}
+
+std::string Feature::CurrentShortName(const std::string& shortName)
+{
+	static const auto currentByLegacy = [] {
+		std::unordered_map<std::string, std::string> index;
+		for (auto* feature : GetFeatureList())
+			if (auto legacy = feature->GetLegacyNames(); !legacy.shortName.empty())
+				index.emplace(std::move(legacy.shortName), feature->GetShortName());
+		return index;
+	}();
+
+	const auto it = currentByLegacy.find(shortName);
+	return it != currentByLegacy.end() ? it->second : shortName;
 }
 
 bool Feature::IsFeatureKnown(const std::string& shortName, REL::Version* outVersion)

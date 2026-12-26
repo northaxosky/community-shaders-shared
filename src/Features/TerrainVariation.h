@@ -21,10 +21,7 @@ public:
 	virtual inline std::string GetShortName() override { return "TerrainVariation"; }
 	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
 	virtual inline std::string_view GetShaderDefineName() override { return "TERRAIN_VARIATION"; }
-	/**
-	 * @brief Returns true for Lighting shaders when the feature is loaded.
-	 * @details LOD tiling remains gated by @c enableLODTerrainTilingFix.
-	 */
+	/** @brief Returns true for Lighting shaders when the feature is loaded. */
 	virtual inline bool HasShaderDefine(RE::BSShader::Type shaderType) override
 	{
 		return loaded && shaderType == RE::BSShader::Type::Lighting;
@@ -44,9 +41,8 @@ public:
 
 	struct alignas(16) Settings
 	{
-		uint32_t enableLODTerrainTilingFix = 1;
 		uint32_t enableMeshSupport = 1;
-		uint32_t pad[2]{};
+		uint32_t pad[3]{};
 	};
 
 	STATIC_ASSERT_ALIGNAS_16(Settings);
@@ -82,9 +78,9 @@ public:
 	bool lastMeshTextureResult = false;
 
 	/**
-	 * @brief Resolves whether a diffuse texture is painted on the landscape surface, memoising the result.
+	 * @brief Resolves whether a diffuse texture is a landscape surface, cliff face or mountain slab, memoising the result.
 	 * @details Matches the exact diffuse path of a land texture record, or a texture under a landscape/
-	 * directory that shares its file name with one (a mesh copy kept in a subfolder).
+	 * directory that shares its file name with one (a mesh copy kept in a subfolder) or is a cliff face or mountain slab.
 	 * @param a_name The interned diffuse texture name from the shader property.
 	 * @return True if the texture qualifies for mesh stochastic variation.
 	 */

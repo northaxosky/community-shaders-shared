@@ -36,8 +36,100 @@ void Skylighting::RestoreDefaultSettings()
 	settings = {};
 }
 
+bool Skylighting::EnsureProbeVolumes()
+{
+	if (texProbeArray)
+		return true;
+	// Allocation runs inside the render hook: after a failure, wait before trying again rather than every frame.
+	const uint frame = globals::state->frameCount;
+	if (probeVolumesFailed && frame - probeVolumesFailFrame < kProbeVolumeRetryFrames)
+		return false;
+	D3D11_TEXTURE3D_DESC texDesc{
+		.Width = probeArrayDims[0],
+		.Height = probeArrayDims[1],
+		.Depth = probeArrayDims[2],
+		.MipLevels = 1,
+		.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+		.Usage = D3D11_USAGE_DEFAULT,
+		.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+		.CPUAccessFlags = 0,
+		.MiscFlags = 0
+	};
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
+		.Format = texDesc.Format,
+		.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D,
+		.Texture3D = {
+			.MostDetailedMip = 0,
+			.MipLevels = texDesc.MipLevels }
+	};
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
+		.Format = texDesc.Format,
+		.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D,
+		.Texture3D = {
+			.MipSlice = 0,
+			.FirstWSlice = 0,
+			.WSize = texDesc.Depth }
+	};
+
+	auto create = [&](const char* a_name) {
+		auto volume = std::make_unique<Texture3D>(texDesc, a_name);
+		volume->CreateSRV(srvDesc);
+		volume->CreateUAV(uavDesc);
+		return volume;
+	};
+
+	// Readers test texProbeArray alone, so the five volumes are published together or not at all.
+	std::unique_ptr<Texture3D> probeArray, accumFramesArray, probeCoverage, shadowBitmask, shadowVisibility;
+	try {
+		probeArray = create("Skylighting::ProbeArray");
+
+		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R8_UINT;
+		accumFramesArray = create("Skylighting::AccumFramesArray");
+		probeCoverage = create("Skylighting::ProbeCoverage");
+
+		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R32_UINT;
+		shadowBitmask = create("Skylighting::ShadowBitmask");
+
+		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R8_UNORM;
+		shadowVisibility = create("Skylighting::ShadowVisibility");
+	} catch (const std::exception& e) {
+		logger::error("[SKYLIGHTING] Failed to create the probe volumes ({}); retrying in {} frames", e.what(), kProbeVolumeRetryFrames);
+		probeVolumesFailed = true;
+		probeVolumesFailFrame = frame;
+		return false;
+	}
+	probeVolumesFailed = false;
+	texProbeArray = probeArray.release();
+	texAccumFramesArray = accumFramesArray.release();
+	texProbeCoverage = probeCoverage.release();
+	texShadowBitmask = shadowBitmask.release();
+	texShadowVisibility = shadowVisibility.release();
+	ResetSkylighting();
+	queuedResetSkylighting = true;
+	return true;
+}
+
+void Skylighting::ReleaseProbeVolumes()
+{
+	if (!texProbeArray)
+		return;
+	ID3D11ShaderResourceView* nullViews[4] = {};
+	auto context = globals::d3d::context;
+	context->PSSetShaderResources(50, 2, nullViews);
+	context->PSSetShaderResources(53, 1, nullViews);
+	context->VSSetShaderResources(50, 4, nullViews);
+	for (auto** volume : { &texProbeArray, &texAccumFramesArray, &texProbeCoverage, &texShadowBitmask, &texShadowVisibility }) {
+		delete *volume;
+		*volume = nullptr;
+	}
+	queuedResetSkylighting = true;
+}
+
 void Skylighting::ResetSkylighting()
 {
+	// Without volumes there is nothing to clear; queuedResetSkylighting stays set, so the reset runs once they exist.
+	if (!EnsureProbeVolumes())
+		return;
 	auto context = globals::d3d::context;
 	// Unit SH (fully unoccluded), matching Skylighting::UNIT_SH; probes the occlusion map does not reach would otherwise keep the previous location's values
 	const float unitSH[4] = { std::sqrt(4.0f * std::numbers::pi_v<float>), 0.0f, 0.0f, 0.0f };
@@ -107,61 +199,6 @@ void Skylighting::SetupResources()
 	}
 
 	{
-		D3D11_TEXTURE3D_DESC texDesc{
-			.Width = probeArrayDims[0],
-			.Height = probeArrayDims[1],
-			.Depth = probeArrayDims[2],
-			.MipLevels = 1,
-			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-			.Usage = D3D11_USAGE_DEFAULT,
-			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-			.CPUAccessFlags = 0,
-			.MiscFlags = 0
-		};
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D,
-			.Texture3D = {
-				.MostDetailedMip = 0,
-				.MipLevels = texDesc.MipLevels }
-		};
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D,
-			.Texture3D = {
-				.MipSlice = 0,
-				.FirstWSlice = 0,
-				.WSize = texDesc.Depth }
-		};
-
-		texProbeArray = new Texture3D(texDesc, "Skylighting::ProbeArray");
-		texProbeArray->CreateSRV(srvDesc);
-		texProbeArray->CreateUAV(uavDesc);
-
-		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R8_UINT;
-
-		texAccumFramesArray = new Texture3D(texDesc, "Skylighting::AccumFramesArray");
-		texAccumFramesArray->CreateSRV(srvDesc);
-		texAccumFramesArray->CreateUAV(uavDesc);
-
-		texProbeCoverage = new Texture3D(texDesc, "Skylighting::ProbeCoverage");
-		texProbeCoverage->CreateSRV(srvDesc);
-		texProbeCoverage->CreateUAV(uavDesc);
-
-		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R32_UINT;
-
-		texShadowBitmask = new Texture3D(texDesc, "Skylighting::ShadowBitmask");
-		texShadowBitmask->CreateSRV(srvDesc);
-		texShadowBitmask->CreateUAV(uavDesc);
-
-		texDesc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R8_UNORM;
-
-		texShadowVisibility = new Texture3D(texDesc, "Skylighting::ShadowVisibility");
-		texShadowVisibility->CreateSRV(srvDesc);
-		texShadowVisibility->CreateUAV(uavDesc);
-	}
-
-	{
 		D3D11_SAMPLER_DESC samplerDesc = {};
 		samplerDesc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;  // Use comparison filtering
 		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;               // Address mode (Clamp for shadow maps)
@@ -172,6 +209,17 @@ void Skylighting::SetupResources()
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, comparisonSampler.put()));
 		Util::SetResourceName(comparisonSampler.get(), "Skylighting::ComparisonSampler");
+
+		D3D11_SAMPLER_DESC wrapDesc = {};
+		wrapDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		wrapDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.MaxAnisotropy = 1;
+		wrapDesc.MinLOD = 0;
+		wrapDesc.MaxLOD = D3D11_FLOAT32_MAX;
+		DX::ThrowIfFailed(device->CreateSamplerState(&wrapDesc, linearWrapSampler.put()));
+		Util::SetResourceName(linearWrapSampler.get(), "Skylighting::LinearWrapSampler");
 	}
 
 	CompileComputeShaders();
@@ -210,6 +258,44 @@ void Skylighting::CompileComputeShaders()
 	}
 }
 
+float3 Skylighting::GetProbeCellSize() const
+{
+	return {
+		occlusionDistance / probeArrayDims[0],
+		occlusionDistance / probeArrayDims[1],
+		occlusionDistance * .5f / probeArrayDims[2]
+	};
+}
+
+float3 Skylighting::GetProbeCellID(const float3& a_eyePos) const
+{
+	const auto cellID = a_eyePos / GetProbeCellSize();
+	return { round(cellID.x), round(cellID.y), round(cellID.z) };
+}
+
+Skylighting::SkylightingCB Skylighting::BuildBufferData(const float3& a_eyePos) const
+{
+	const auto cellID = GetProbeCellID(a_eyePos);
+
+	return {
+		.OcclusionViewProj = OcclusionTransform,
+		.ZenithViewProj = ZenithTransform,
+		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
+		.PosOffset = cellID * GetProbeCellSize() - a_eyePos,
+		.ArrayOrigin = {
+			((int)cellID.x - probeArrayDims[0] / 2) % probeArrayDims[0],
+			((int)cellID.y - probeArrayDims[1] / 2) % probeArrayDims[1],
+			((int)cellID.z - probeArrayDims[2] / 2) % probeArrayDims[2] },
+		// A pending capture was taken from this frame's eye
+		.ZenithOffset = zenithEyePending ? float3{} : a_eyePos - zenithEyePos,
+		// False once Skylighting is switched off live: its capture is no longer bound for the shaders that read it
+		.ZenithValid = loaded && (zenithValid || zenithEyePending),
+		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
+		.MinSpecularVisibility = settings.MinSpecularVisibility,
+		.AccumulateOcclusion = !zenithFrame
+	};
+}
+
 Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 {
 	if (!a_inWorld)
@@ -229,34 +315,16 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		zenithEyePending = false;
 	}
 
-	float3 cellSize = {
-		occlusionDistance / probeArrayDims[0],
-		occlusionDistance / probeArrayDims[1],
-		occlusionDistance * .5f / probeArrayDims[2]
-	};
-	auto cellID = eyePos / cellSize;
-	cellID = { round(cellID.x), round(cellID.y), round(cellID.z) };
-	auto cellOrigin = cellID * cellSize;
-	probeGridBottomZ = cellOrigin.z - cellSize.z * probeArrayDims[2] * .5f;
-	float3 cellIDDiff = prevCellID - cellID;
+	const auto cellID = GetProbeCellID(eyePos);
+	probeGridBottomZ = (cellID.z - probeArrayDims[2] * .5f) * GetProbeCellSize().z;
+	const float3 cellIDDiff = prevCellID - cellID;
 	prevCellID = cellID;
 
-	return {
-		.OcclusionViewProj = OcclusionTransform,
-		.ZenithViewProj = ZenithTransform,
-		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
-		.PosOffset = cellOrigin - eyePos,
-		.ArrayOrigin = {
-			((int)cellID.x - probeArrayDims[0] / 2) % probeArrayDims[0],
-			((int)cellID.y - probeArrayDims[1] / 2) % probeArrayDims[1],
-			((int)cellID.z - probeArrayDims[2] / 2) % probeArrayDims[2] },
-		.ValidMargin = { (int)cellIDDiff.x, (int)cellIDDiff.y, (int)cellIDDiff.z },
-		.ZenithOffset = eyePos - zenithEyePos,
-		.ZenithValid = zenithValid,
-		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
-		.MinSpecularVisibility = settings.MinSpecularVisibility,
-		.AccumulateOcclusion = !zenithFrame
-	};
+	auto data = BuildBufferData(eyePos);
+	data.ValidMargin[0] = (int)cellIDDiff.x;
+	data.ValidMargin[1] = (int)cellIDDiff.y;
+	data.ValidMargin[2] = (int)cellIDDiff.z;
+	return data;
 }
 
 void Skylighting::Prepass()
@@ -264,13 +332,26 @@ void Skylighting::Prepass()
 	if (globals::state->isMapMenuOpen)
 		return;
 
+	// Shaders return unit SH inside interior cells (SharedData::InInterior), so the probe volumes are freed after a
+	// short stay indoors and recreated, cleared and rebuilt on the first exterior frame.
+	const bool interiorCell = Util::IsInterior();
+	interiorFrames = interiorCell ? interiorFrames + 1 : 0;
+	if (interiorFrames > kReleaseInteriorFrames)
+		ReleaseProbeVolumes();
+	else if (!interiorCell)
+		EnsureProbeVolumes();
+
 	bool interior = true;
 
 	if (auto sky = globals::game::sky)
 		interior = sky->mode.get() != RE::Sky::Mode::kFull;
 
-	if (interior)
+	if (interior || !texProbeArray) {
+		// Volumes recreated this frame are not bound yet: bind them even when the probes are not updated.
+		if (texProbeArray)
+			BindProbeVolumes();
 		return;
+	}
 
 	TracyD3D11Zone(globals::state->tracyCtx, "Skylighting - Update Probes");
 
@@ -322,17 +403,20 @@ void Skylighting::Prepass()
 		}
 	}
 
-	// Set PS shader resources
-	{
-		ID3D11ShaderResourceView* srv = texProbeArray->srv.get();
-		context->PSSetShaderResources(50, 1, &srv);
+	BindProbeVolumes();
+}
 
-		srv = texShadowVisibility->srv.get();
-		context->PSSetShaderResources(53, 1, &srv);
+void Skylighting::BindProbeVolumes()
+{
+	auto context = globals::d3d::context;
+	ID3D11ShaderResourceView* srv = texProbeArray->srv.get();
+	context->PSSetShaderResources(50, 1, &srv);
 
-		std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = { texProbeCoverage->srv.get(), texZenithOcclusion->srv.get() };
-		context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
-	}
+	srv = texShadowVisibility->srv.get();
+	context->PSSetShaderResources(53, 1, &srv);
+
+	std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = { texProbeCoverage->srv.get(), texZenithOcclusion->srv.get() };
+	context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
 }
 
 void Skylighting::PostPostLoad()

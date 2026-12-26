@@ -84,7 +84,20 @@ public:
 	 */
 	SkylightingCB GetCommonBufferData(bool a_inWorld);
 
+	/**
+	 * @brief Builds the data for sampling the probes at any point in the frame, without advancing the probe grid.
+	 * @param a_eyePos World position that sampled positions are relative to.
+	 * @return Populated SkylightingCB structure with a zero ValidMargin.
+	 */
+	SkylightingCB BuildBufferData(const float3& a_eyePos) const;
+
+	/** @brief Returns the world size of one probe cell. */
+	float3 GetProbeCellSize() const;
+	/** @brief Returns the grid cell the probe volume is centred on for an eye position. */
+	float3 GetProbeCellID(const float3& a_eyePos) const;
+
 	winrt::com_ptr<ID3D11SamplerState> comparisonSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> linearWrapSampler = nullptr;
 
 	Texture2D* texOcclusion = nullptr;
 	Texture2D* texZenithOcclusion = nullptr;
@@ -111,6 +124,11 @@ public:
 
 	// cached variables
 	bool queuedResetSkylighting = true;
+	uint32_t interiorFrames = 0;
+	static constexpr uint32_t kReleaseInteriorFrames = 60;
+	bool probeVolumesFailed = false;
+	uint probeVolumesFailFrame = 0;
+	static constexpr uint kProbeVolumeRetryFrames = 300;
 	bool inOcclusion = false;
 	// World height of the probe grid's bottom layer, from the snapped grid origin.
 	float probeGridBottomZ = -FLT_MAX;
@@ -127,6 +145,15 @@ public:
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
+	/**
+	 * @brief Creates the probe volumes when missing and queues a rebuild.
+	 * @return True when the volumes exist. A failed allocation leaves all five null and is retried after kProbeVolumeRetryFrames.
+	 */
+	bool EnsureProbeVolumes();
+	/// Frees the probe volumes; nothing samples them inside an interior cell.
+	void ReleaseProbeVolumes();
+	/// Binds the probe volumes and zenith map to the pixel shader slots.
+	void BindProbeVolumes();
 	void CaptureShadowCascadeSRV();
 
 	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();

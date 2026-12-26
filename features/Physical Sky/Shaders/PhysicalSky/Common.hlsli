@@ -53,6 +53,8 @@ Texture2D<float4> TexTrLut : register(t61);
 Texture2D<float4> TexSvLut : register(t62);
 Texture3D<float4> TexApLut : register(t63);
 Texture2D<unorm float> TexApShadow : register(t64);
+// Bound only for shaders that define PHYSSKY_CACHED_DIRLIGHT_TR.
+Texture2D<float4> TexDirLightTr : register(t54);
 Texture2D<float4> TexSkyTail : register(t66);
 #endif
 
@@ -198,8 +200,10 @@ Texture2D<float4> TexSkyTail : register(t66);
 		// Keep planet visibility separate from the smooth, unoccluded LUT.
 		const float discWidth = max(sin(angularRadius) * sinHorizon, 1e-6);
 		const float visibility = smoothstep(-discWidth, discWidth, mu - cosHorizon);
-		[branch] if (visibility <= 0.0 || radius < SharedData::physSkyData.rPlanet) return 0.0;
-		return transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		float3 lightTransmittance = 0.0;
+		[branch] if (visibility > 0.0 && radius >= SharedData::physSkyData.rPlanet)
+			lightTransmittance = transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		return lightTransmittance;
 	}
 
 	float2 TrLutUvPlanet(float3 pos, float3 sunDir)
@@ -441,7 +445,13 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	float3 SampleDirLightTr(SamplerState samp)
 	{
+		if (!SharedData::physSkyData.directionalLightEnabled)
+			return 1.0;
+#		if defined(PHYSSKY_CACHED_DIRLIGHT_TR) && !defined(PS_DEFERRED_RSRCS) && !defined(PS_PREPASS_RSRCS)
+		return TexDirLightTr.Load(int3(0, 0, 0)).rgb;
+#		else
 		return SampleTr(GetDirLightBodyDir(), samp, SharedData::physSkyData.diskAngularRadius.w);
+#		endif
 	}
 
 	float3 SampleViewCelestialTr(float3 direction, SamplerState samp)
@@ -788,7 +798,7 @@ Texture2D<float4> TexSkyTail : register(t66);
 		return CloudShadowVolume::GetSample(posRelative, sunDir, boundsMin, boundsMax, dimensions.xy);
 	}
 
-	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
+	float3 SampleCloudTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
 	{
 		SharedData::PhysSkyData data = SharedData::physSkyData;
 		float3 transmittance = 1.0;
@@ -815,6 +825,13 @@ Texture2D<float4> TexSkyTail : register(t66);
 #	endif
 
 		return cloudTransmittance.xxx;
+	}
+
+	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
+	{
+		if (!SharedData::physSkyData.directionalLightEnabled)
+			return 1.0;
+		return SampleCloudTransmittance(worldPosAbs, samp, useFarField);
 	}
 #endif
 

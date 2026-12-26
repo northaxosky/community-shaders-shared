@@ -39,6 +39,10 @@ hlslkit-buffer-scan --features-dir features/
 
 CI validates the full shader suite with `--max-warnings 0 --suppress-warnings X1519`.
 
+Shaders compiled at runtime (`Util::CompileShader`, `CompileComputeShadersAsync`) are not in the hlslkit config, and a failure there only disables the feature. Check them with
+`python tools/validate-runtime-shaders.py --from-source` (Windows, needs fxc). Variants whose defines C++ builds dynamically go in `.github/configs/runtime-shader-variants.json`.
+To validate only what a diff touches: `python tools/validate_changed_shaders.py --base HEAD -- hlslkit-compile ...`.
+
 When refactoring an existing shader (especially decompile-transcription shaders like
 `ISTemporalAA.hlsl`), prove the change is behavior-preserving with
 `pwsh tools/verify-shader-refactor.ps1 package/Shaders/Foo.hlsl` (bash: `tools/verify-shader-refactor.sh`).
@@ -87,6 +91,7 @@ Versioning (enforced by `tools/feature_version_audit.py`):
 - Pre-release features use `0.x`. Entering pre-release: Beta starts at `0-2-0`, Alpha at `0-1-0`.
 - `alpha -> beta` bumps the minor and resets the patch. Within a stage, normal semver inside `0.x`.
 - A breaking change (`feat!:` / `BREAKING CHANGE:`) on a pre-release feature promotes it to `1-0-0` and strips the Alpha/Beta flag (`--apply-bumps` does both). `Unreleased` is left alone; clear it by hand when the feature ships.
+- An auto-uploaded feature never reuses a version that any stable release, hotfix lines included, shipped with different files: Nexus skips versions it already has. The audit moves on to the next free patch, also from the fixed baselines above.
 - Stage transitions are exact-match enforced and may lower the version (e.g. release `1.x` -> beta `0-2-0`).
 
 ## Project conventions
