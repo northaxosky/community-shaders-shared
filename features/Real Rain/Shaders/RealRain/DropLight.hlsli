@@ -4,6 +4,11 @@
 // Light reaching the drops: the sky and ground behind them, and the scene's lights. Include after
 // RealRain/Raindrop.hlsli and, when PHYSICAL_SKY is defined, after PhysicalSky/Common.hlsli.
 
+// Hosts that render the sky into a cube bind it here to light the drops with it.
+#if defined(RAIN_SKY_CUBE_REGISTER)
+TextureCube<float4> TexRainSky : register(RAIN_SKY_CUBE_REGISTER);
+#endif
+
 namespace Raindrop
 {
 	/**
@@ -46,7 +51,11 @@ namespace Raindrop
 	 */
 	float3 SkyRadiance(float3 direction, SamplerState samp)
 	{
+#if defined(RAIN_SKY_CUBE_REGISTER)
+		float3 radiance = ColorManagement::SceneToLinear(TexRainSky.SampleLevel(samp, direction, 0).rgb);
+#else
 		float3 radiance = WeatherSkyRadiance(direction);
+#endif
 #if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled)
 			radiance = PhysicalSkyRadiance(direction, samp);
