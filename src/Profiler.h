@@ -4,6 +4,7 @@
 #include <atomic>
 #include <d3d11.h>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -94,6 +95,33 @@ public:
 		}
 	};
 
+	/** @brief One pass's summed time within one frame. */
+	struct PassTime
+	{
+		float gpuMs = 0.0f;
+		float cpuMs = 0.0f;
+	};
+
+	/** @brief One external (D3D12) sample. */
+	struct ExternalSample
+	{
+		std::string name;
+		float gpuMs = 0.0f;
+	};
+
+	/** @brief One frame whose GPU results arrived, valid during the callback only. */
+	struct CollectedFrame
+	{
+		// GetFrameIndex() while the frame ran.
+		uint64_t index = 0;
+		// Empty when the GPU called the frame's timestamps disjoint.
+		const std::unordered_map<std::string, PassTime>& passes;
+		// Samples recorded during the frame; their work ran some frames earlier.
+		std::span<const ExternalSample> external;
+	};
+
+	using FrameCallback = std::function<void(const CollectedFrame&)>;
+
 	/** @brief Rolling wall-clock statistics of the interval between EndFrame calls. */
 	struct FrameStats
 	{
@@ -124,6 +152,12 @@ public:
 		beginPerfEvent = std::move(beginCb);
 		endPerfEvent = std::move(endCb);
 	}
+
+	/** @brief Registers an optional callback for every collected frame, oldest first; GetResults publishes only the newest. */
+	void SetFrameCallback(FrameCallback callback) { frameCallback = std::move(callback); }
+
+	/** @brief Gets the index of the current frame. Frames the full ring skipped use an index but are never collected. */
+	uint64_t GetFrameIndex() const { return frameCounter.load(std::memory_order_relaxed); }
 
 	/** @brief Collects resolved frames; begins one unless the ring is full. */
 	void BeginFrame();
@@ -226,12 +260,7 @@ private:
 	/** @brief This frame's external samples; slots are reused. */
 	struct ExternalSamples
 	{
-		struct Sample
-		{
-			std::string name;
-			float gpuMs = 0.0f;
-		};
-		std::vector<Sample> samples;
+		std::vector<ExternalSample> samples;
 		uint32_t count = 0;
 
 		void Add(std::string_view name, float gpuMs);
@@ -251,6 +280,9 @@ private:
 		std::vector<TimerPair> timers;
 		uint32_t activeCount = 0;
 		SkipMarks skipped;
+		// Filled only for a frame callback.
+		ExternalSamples external;
+		uint64_t index = 0;
 		// A pass began past kMaxTimers, so a marked pass may have run untimed.
 		bool overflowed = false;
 	};
@@ -277,6 +309,7 @@ private:
 
 	PerfEventCallback beginPerfEvent;
 	PerfEventCallback endPerfEvent;
+	FrameCallback frameCallback;
 
 	std::vector<TimerResult> results;
 
@@ -300,6 +333,9 @@ private:
 
 	/** @brief Pushes each resolved frame's samples into the rows and publishes the newest. */
 	void CollectResults();
+
+	/** @brief Hands one collected frame to the frame callback, if any. */
+	void ReportFrame(const FrameQueries& frame, const std::unordered_map<std::string, PassTime>& passes) const;
 
 	/** @brief Folds the frame's external samples into rows, one per name. */
 	void CloseExternalSamples();

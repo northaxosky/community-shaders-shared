@@ -75,6 +75,7 @@ void Profiler::Release()
 		frame.timers.clear();
 		frame.activeCount = 0;
 		frame.skipped = {};
+		frame.external = {};
 	}
 	pendingSkipped = {};
 	external = {};
@@ -106,6 +107,8 @@ void Profiler::BeginFrame()
 	auto& frame = frames[writeFrame];
 	frame.activeCount = 0;
 	frame.overflowed = false;
+	frame.index = GetFrameIndex();
+	frame.external.count = 0;
 	frame.skipped.count = 0;
 	std::swap(frame.skipped, pendingSkipped);
 	frameActive = true;
@@ -190,7 +193,7 @@ void Profiler::RecordExternalSample(std::string_view name, float gpuMs)
 void Profiler::ExternalSamples::Add(std::string_view name, float gpuMs)
 {
 	const auto live = std::span(samples).first(count);
-	if (const auto it = std::ranges::find(live, name, &Sample::name); it != live.end()) {
+	if (const auto it = std::ranges::find(live, name, &ExternalSample::name); it != live.end()) {
 		it->gpuMs += gpuMs;
 		return;
 	}
@@ -218,6 +221,8 @@ void Profiler::CloseExternalSamples()
 		known.gpu.PushSample(sample.gpuMs);
 		known.lastSampleFrame = collectedFrames;
 	}
+	if (frameActive && frameCallback)
+		std::swap(external, frames[writeFrame].external);
 	external.count = 0;
 	externalDirty = true;
 }
@@ -254,14 +259,15 @@ void Profiler::EndFrame()
 	pendingFrames++;
 }
 
+void Profiler::ReportFrame(const FrameQueries& frame, const std::unordered_map<std::string, PassTime>& passes) const
+{
+	if (frameCallback)
+		frameCallback({ frame.index, passes, std::span(frame.external.samples).first(frame.external.count) });
+}
+
 void Profiler::CollectResults()
 {
-	struct ActiveTimerData
-	{
-		float gpuMs = 0.0f;
-		float cpuMs = 0.0f;
-	};
-	std::unordered_map<std::string, ActiveTimerData> activeTimers;
+	std::unordered_map<std::string, PassTime> activeTimers;
 	float activeTotalMs = 0.0f;
 	float activeCpuTotalMs = 0.0f;
 	bool collected = false;
@@ -298,8 +304,10 @@ void Profiler::CollectResults()
 			}
 		}
 
-		if (disjointData.Disjoint)
+		if (disjointData.Disjoint) {
+			ReportFrame(frame, activeTimers);
 			continue;
+		}
 
 		double ticksToMs = 1000.0 / static_cast<double>(disjointData.Frequency);
 
@@ -333,6 +341,7 @@ void Profiler::CollectResults()
 			known.cpu.PushSample(data.cpuMs);
 			known.lastSampleFrame = collectedFrames;
 		}
+		ReportFrame(frame, activeTimers);
 	}
 
 	if (!collected && !externalDirty)
